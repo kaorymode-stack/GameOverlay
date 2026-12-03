@@ -155,8 +155,20 @@ class OverlayService : Service() {
     }
 
     private fun candidateLayers(pkg: String): List<String> {
-        val all = Shell.run("dumpsys SurfaceFlinger --list").lines().map { it.trim() }
-        val lines = all.filter { it.contains(pkg) && !it.startsWith("Background") }
+        val all = Shell.run("dumpsys SurfaceFlinger --list").lines().map { it.trim() }.filter { it.isNotEmpty() }
+        var lines = all.filter { it.contains(pkg) && !it.startsWith("Background") }
+        if (lines.isEmpty()) {
+            val key = pkg.substringAfterLast('.')
+            if (key.length >= 4) {
+                lines = all.filter { it.contains(key, ignoreCase = true) && !it.startsWith("Background") }
+            }
+        }
+        if (lines.isEmpty()) {
+            val bad = listOf("systemui", "launcher", "statusbar", "navigationbar", "wallpaper", "background", "screenDecor")
+            lines = all.filter { l ->
+                l.startsWith("SurfaceView") && bad.none { l.contains(it, ignoreCase = true) }
+            }
+        }
         val blast = lines.filter { it.startsWith("SurfaceView") && it.contains("BLAST") }
         val sv = lines.filter { it.startsWith("SurfaceView") && !it.contains("BLAST") }
         val other = lines.filter { !it.startsWith("SurfaceView") }
@@ -199,19 +211,24 @@ class OverlayService : Service() {
         if (out.isBlank()) {
             return null
         }
+        val key = pkg.substringAfterLast('.')
         val res = HashMap<String, Long>()
-        var name: String? = null
+        var name = ""
+        var pack = ""
         for (line in out.lines()) {
             val t = line.trim()
             if (t.startsWith("layerName")) {
                 name = t.substringAfter("=").trim()
+                pack = ""
+            } else if (t.startsWith("packageName")) {
+                pack = t.substringAfter("=").trim()
             } else if (t.startsWith("totalFrames")) {
-                val nm = name
                 val n = t.substringAfter("=").trim().toLongOrNull()
-                if (nm != null && n != null && nm.contains(pkg)) {
-                    res[nm] = n
+                val hit = name.contains(pkg) || pack.contains(pkg) ||
+                    (key.length >= 4 && name.contains(key, ignoreCase = true))
+                if (n != null && name.isNotEmpty() && hit) {
+                    res[name] = n
                 }
-                name = null
             }
         }
         return res
@@ -232,6 +249,10 @@ class OverlayService : Service() {
         var prevTsTime = 0L
         var prevGfx: Long? = null
         var prevGfxTime = 0L
+        var noLayers = false
+        var latNoRows = false
+        var tsNone = false
+        var gfxNone = false
         var seen = false
         var miss = 0
         var ticks = 0
@@ -324,21 +345,25 @@ class OverlayService : Service() {
                 val cur = layer
                 val needPick = cur == null || ticks % 15 == 0 || (zeroStreak >= 2 && ticks % 3 == 0)
                 if (needPick) {
+                    val cands = candidateLayers(pkg).take(6)
+                    noLayers = cands.isEmpty()
                     var bestL: String? = null
                     var bestF = -1
-                    for (cand in candidateLayers(pkg).take(4)) {
+                    for (cand in cands) {
                         val f = measureFps(cand, spaces)
                         if (f > bestF) {
                             bestF = f
                             bestL = cand
                         }
                     }
+                    latNoRows = cands.isNotEmpty() && bestF < 0
                     if (bestL != null) {
                         layer = bestL
                         fps = bestF
                     }
                 } else if (cur != null) {
                     fps = measureFps(cur, spaces)
+                    latNoRows = fps < 0
                 }
 
                 // Если основной способ не дал данных, пробуем запасные
@@ -347,6 +372,7 @@ class OverlayService : Service() {
                     var f = -1
 
                     val ts = timestatsFrames(pkg)
+                    tsNone = ts == null || ts.isEmpty()
                     if (ts != null && ts.isNotEmpty()) {
                         val prev = prevTs
                         val dt = nowMs - prevTsTime
@@ -368,6 +394,7 @@ class OverlayService : Service() {
 
                     if (f < 0) {
                         val g = gfxFrames(pkg, digits)
+                        gfxNone = g == null
                         if (g != null) {
                             val pg = prevGfx
                             val dtg = nowMs - prevGfxTime
@@ -386,6 +413,11 @@ class OverlayService : Service() {
                 zeroStreak = if (fps <= 0) zeroStreak + 1 else 0
             }
 
+            // Код диагностики: показывается вместо "--", если FPS получить не удалось
+            val mask = (if (noLayers) 1 else 0) + (if (latNoRows) 2 else 0) +
+                (if (tsNone) 4 else 0) + (if (gfxNone) 8 else 0)
+            val fpsText = if (fps < 0 && inGame && ticks > 3) "E$mask" else fmt(fps)
+
             val vis = if (inGame) View.VISIBLE else View.INVISIBLE
             val shownFps = fps
             val shownCpu = cpu
@@ -394,7 +426,7 @@ class OverlayService : Service() {
             ui.post {
                 if (gen == my) {
                     root?.visibility = vis
-                    values[0].text = fmt(shownFps)
+                    values[0].text = fpsText
                     values[1].text = fmt(shownCpu)
                     values[2].text = fmt(shownGpu)
                     values[3].text = fmt(shownRam)
