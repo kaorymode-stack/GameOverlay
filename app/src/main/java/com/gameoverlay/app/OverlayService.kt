@@ -193,11 +193,45 @@ class OverlayService : Service() {
         return times.distinct().count { it > from }
     }
 
+    // Запасной способ №1: счётчик кадров из SurfaceFlinger timestats (Android 10+)
+    private fun timestatsFrames(pkg: String): Map<String, Long>? {
+        val out = Shell.run("dumpsys SurfaceFlinger --timestats -dump")
+        if (out.isBlank()) {
+            return null
+        }
+        val res = HashMap<String, Long>()
+        var name: String? = null
+        for (line in out.lines()) {
+            val t = line.trim()
+            if (t.startsWith("layerName")) {
+                name = t.substringAfter("=").trim()
+            } else if (t.startsWith("totalFrames")) {
+                val nm = name
+                val n = t.substringAfter("=").trim().toLongOrNull()
+                if (nm != null && n != null && nm.contains(pkg)) {
+                    res[nm] = n
+                }
+                name = null
+            }
+        }
+        return res
+    }
+
+    // Запасной способ №2: gfxinfo (приложения на HWUI)
+    private fun gfxFrames(pkg: String, digits: Regex): Long? {
+        val g = Shell.run("dumpsys gfxinfo $pkg | grep 'Total frames rendered'")
+        return digits.find(g)?.value?.toLongOrNull()
+    }
+
     private fun loop(pkg: String, my: Int) {
         var prevTotal = 0L
         var prevIdle = 0L
         var layer: String? = null
         var zeroStreak = 0
+        var prevTs: Map<String, Long>? = null
+        var prevTsTime = 0L
+        var prevGfx: Long? = null
+        var prevGfxTime = 0L
         var seen = false
         var miss = 0
         var ticks = 0
@@ -214,6 +248,8 @@ class OverlayService : Service() {
             "pidof $pkg"
         )
         val bigCmd = cmdList.joinToString(";echo '###';")
+
+        Shell.run("dumpsys SurfaceFlinger --timestats -enable")
 
         while (gen == my) {
             val t0 = SystemClock.elapsedRealtime()
@@ -286,7 +322,7 @@ class OverlayService : Service() {
             var fps = -1
             if (inGame) {
                 val cur = layer
-                val needPick = cur == null || ticks % 15 == 0 || zeroStreak >= 2
+                val needPick = cur == null || ticks % 15 == 0 || (zeroStreak >= 2 && ticks % 3 == 0)
                 if (needPick) {
                     var bestL: String? = null
                     var bestF = -1
@@ -303,6 +339,49 @@ class OverlayService : Service() {
                     }
                 } else if (cur != null) {
                     fps = measureFps(cur, spaces)
+                }
+
+                // Если основной способ не дал данных, пробуем запасные
+                if (fps <= 0) {
+                    val nowMs = SystemClock.elapsedRealtime()
+                    var f = -1
+
+                    val ts = timestatsFrames(pkg)
+                    if (ts != null && ts.isNotEmpty()) {
+                        val prev = prevTs
+                        val dt = nowMs - prevTsTime
+                        if (prev != null && dt in 1L..8000L) {
+                            var best = -1L
+                            for ((k, v) in ts) {
+                                val p = prev[k]
+                                if (p != null && v - p > best) {
+                                    best = v - p
+                                }
+                            }
+                            if (best >= 0L) {
+                                f = ((best * 1000L + dt / 2) / dt).toInt()
+                            }
+                        }
+                        prevTs = ts
+                        prevTsTime = nowMs
+                    }
+
+                    if (f < 0) {
+                        val g = gfxFrames(pkg, digits)
+                        if (g != null) {
+                            val pg = prevGfx
+                            val dtg = nowMs - prevGfxTime
+                            if (pg != null && dtg in 1L..8000L && g >= pg) {
+                                f = (((g - pg) * 1000L + dtg / 2) / dtg).toInt()
+                            }
+                            prevGfx = g
+                            prevGfxTime = nowMs
+                        }
+                    }
+
+                    if (f >= 0 && (f > 0 || fps < 0)) {
+                        fps = f
+                    }
                 }
                 zeroStreak = if (fps <= 0) zeroStreak + 1 else 0
             }
