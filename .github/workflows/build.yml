@@ -14,6 +14,9 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
+      - name: Clean hidden characters
+        run: |
+          find app -type f \( -name '*.kt' -o -name '*.kts' -o -name '*.xml' \) -exec sed -i 's/\xc2\xa0/ /g; s/\xe2\x80\x8b//g; s/\xef\xbb\xbf//g' {} +
       - name: Write gradle.properties
         run: |
           printf 'org.gradle.jvmargs=-Xmx2g\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true\n' > gradle.properties
