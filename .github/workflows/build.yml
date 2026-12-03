@@ -16,7 +16,8 @@ jobs:
           gradle-version: 8.7
       - name: Clean hidden characters
         run: |
-          find app -type f \( -name '*.kt' -o -name '*.kts' -o -name '*.xml' \) -exec sed -i 's/\xc2\xa0/ /g; s/\xe2\x80\x8b//g; s/\xef\xbb\xbf//g' {} +
+          find app -type f \( -name '*.kt' -o -name '*.kts' -o -name '*.xml' \) -print0 | xargs -0 perl -CSD -i -pe 's/[\x{200B}-\x{200F}\x{2060}-\x{2064}\x{FEFF}\x{00AD}]//g; s/[\x{00A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}]/ /g'
+          grep -nP '[^\x00-\x7F]' app/src/main/java/com/gameoverlay/app/OverlayService.kt || true
       - name: Write gradle.properties
         run: |
           printf 'org.gradle.jvmargs=-Xmx2g\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true\n' > gradle.properties
