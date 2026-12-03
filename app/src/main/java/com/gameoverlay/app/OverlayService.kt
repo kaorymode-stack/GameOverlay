@@ -35,14 +35,12 @@ class OverlayService : Service() {
         super.onCreate()
         wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val nm = getSystemService(NotificationManager::class.java)
-        nm.createNotificationChannel(
-            NotificationChannel("ov", "Overlay", NotificationManager.IMPORTANCE_LOW)
-        )
-        val n = Notification.Builder(this, "ov")
-            .setContentTitle("GameOverlay")
-            .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .build()
-        startForeground(1, n)
+        val channel = NotificationChannel("ov", "Overlay", NotificationManager.IMPORTANCE_LOW)
+        nm.createNotificationChannel(channel)
+        val builder = Notification.Builder(this, "ov")
+        builder.setContentTitle("GameOverlay")
+        builder.setSmallIcon(android.R.drawable.ic_menu_compass)
+        startForeground(1, builder.build())
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -53,32 +51,35 @@ class OverlayService : Service() {
         }
         gen++
         val my = gen
-        if (root == null) buildOverlay()
+        if (root == null) {
+            buildOverlay()
+        }
         Thread { loop(pkg, my) }.start()
         return START_NOT_STICKY
     }
 
-    private fun buildOverlay() {
-        val d = resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
+    private fun dpToPx(v: Int): Int {
+        return (v * resources.displayMetrics.density).toInt()
+    }
 
+    private fun buildOverlay() {
         val bg = GradientDrawable()
         bg.orientation = GradientDrawable.Orientation.TOP_BOTTOM
         bg.colors = intArrayOf(0xCC050505.toInt(), 0xCC3B3B3B.toInt())
-        bg.cornerRadius = dp(18).toFloat()
+        bg.cornerRadius = dpToPx(18).toFloat()
 
         val box = LinearLayout(this)
         box.orientation = LinearLayout.HORIZONTAL
         box.background = bg
-        box.setPadding(dp(8), dp(4), dp(8), dp(4))
+        box.setPadding(dpToPx(8), dpToPx(4), dpToPx(8), dpToPx(4))
 
         val labels = listOf("FPS", "CPU %", "GPU %", "RAM %")
         for (label in labels) {
             val col = LinearLayout(this)
             col.orientation = LinearLayout.VERTICAL
             col.gravity = Gravity.CENTER_HORIZONTAL
-            col.minimumWidth = dp(40)
-            col.setPadding(dp(3), 0, dp(3), 0)
+            col.minimumWidth = dpToPx(40)
+            col.setPadding(dpToPx(3), 0, dpToPx(3), 0)
 
             val title = TextView(this)
             title.text = label
@@ -87,51 +88,54 @@ class OverlayService : Service() {
             title.gravity = Gravity.CENTER
             col.addView(title)
 
-            val v = TextView(this)
-            v.text = "--"
-            v.textSize = 14f
-            v.setTextColor(Color.WHITE)
-            v.typeface = Typeface.DEFAULT_BOLD
-            v.gravity = Gravity.CENTER
-            col.addView(v)
+            val num = TextView(this)
+            num.text = "--"
+            num.textSize = 14f
+            num.setTextColor(Color.WHITE)
+            num.typeface = Typeface.DEFAULT_BOLD
+            num.gravity = Gravity.CENTER
+            col.addView(num)
 
-            values.add(v)
+            values.add(num)
             box.addView(col)
         }
         box.visibility = View.INVISIBLE
 
         val prefs = getSharedPreferences("ov", Context.MODE_PRIVATE)
+        val winType = WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
+        val winFlags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
         val lp = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            winType,
+            winFlags,
             PixelFormat.TRANSLUCENT
         )
         lp.gravity = Gravity.TOP or Gravity.START
-        lp.x = prefs.getInt("x", dp(40))
-        lp.y = prefs.getInt("y", dp(6))
+        lp.x = prefs.getInt("x", dpToPx(40))
+        lp.y = prefs.getInt("y", dpToPx(6))
 
-        var sx = 0
-        var sy = 0
-        var tx = 0f
-        var ty = 0f
-        box.setOnTouchListener { v, e ->
-            if (e.action == MotionEvent.ACTION_DOWN) {
-                sx = lp.x
-                sy = lp.y
-                tx = e.rawX
-                ty = e.rawY
-            } else if (e.action == MotionEvent.ACTION_MOVE) {
-                lp.x = sx + (e.rawX - tx).toInt()
-                lp.y = sy + (e.rawY - ty).toInt()
+        var startX = 0
+        var startY = 0
+        var touchX = 0f
+        var touchY = 0f
+        box.setOnTouchListener { view, event ->
+            val action = event.action
+            if (action == MotionEvent.ACTION_DOWN) {
+                startX = lp.x
+                startY = lp.y
+                touchX = event.rawX
+                touchY = event.rawY
+            }
+            if (action == MotionEvent.ACTION_MOVE) {
+                lp.x = startX + (event.rawX - touchX).toInt()
+                lp.y = startY + (event.rawY - touchY).toInt()
                 try {
-                    wm.updateViewLayout(v, lp)
+                    wm.updateViewLayout(view, lp)
                 } catch (ex: Exception) {
                 }
-            } else if (e.action == MotionEvent.ACTION_UP) {
+            }
+            if (action == MotionEvent.ACTION_UP) {
                 prefs.edit().putInt("x", lp.x).putInt("y", lp.y).apply()
             }
             true
@@ -141,16 +145,25 @@ class OverlayService : Service() {
         root = box
     }
 
-    private fun fmt(v: Int) = if (v < 0) "--" else v.coerceAtMost(999).toString()
+    private fun fmt(v: Int): String {
+        if (v < 0) {
+            return "--"
+        }
+        return v.coerceAtMost(999).toString()
+    }
 
     private fun findLayer(pkg: String): String? {
-        val lines = Shell.run("dumpsys SurfaceFlinger --list")
-            .lines()
-            .map { it.trim() }
-            .filter { it.contains(pkg) && !it.startsWith("Background") }
-        return lines.firstOrNull { it.startsWith("SurfaceView") && it.contains("BLAST") }
-            ?: lines.firstOrNull { it.startsWith("SurfaceView") }
-            ?: lines.firstOrNull()
+        val all = Shell.run("dumpsys SurfaceFlinger --list").lines().map { it.trim() }
+        val lines = all.filter { it.contains(pkg) && !it.startsWith("Background") }
+        val blast = lines.firstOrNull { it.startsWith("SurfaceView") && it.contains("BLAST") }
+        if (blast != null) {
+            return blast
+        }
+        val sv = lines.firstOrNull { it.startsWith("SurfaceView") }
+        if (sv != null) {
+            return sv
+        }
+        return lines.firstOrNull()
     }
 
     private fun loop(pkg: String, my: Int) {
@@ -163,24 +176,152 @@ class OverlayService : Service() {
         var ticks = 0
         val focusRe = Regex("u\\d+ ([\\w.]+)/")
         val digits = Regex("\\d+")
+        val spaces = Regex("\\s+")
+
+        val cmdList = listOf(
+            "head -n 1 /proc/stat",
+            "cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
+            "cat /sys/class/kgsl/kgsl-3d0/gpubusy",
+            "dumpsys window | grep mCurrentFocus",
+            "grep -E 'MemTotal|MemAvailable' /proc/meminfo",
+            "pidof $pkg"
+        )
+        val bigCmd = cmdList.joinToString(";echo '###';")
 
         while (gen == my) {
             val t0 = SystemClock.elapsedRealtime()
             ticks++
 
-            val out = Shell.run(
-                "head -n 1 /proc/stat;echo '###';" +
-                    "cat /sys/class/kgsl/kgsl-3d0/gpu_busy_percentage;echo '###';" +
-                    "cat /sys/class/kgsl/kgsl-3d0/gpubusy;echo '###';" +
-                    "dumpsys window | grep mCurrentFocus;echo '###';" +
-                    "grep -E 'MemTotal|MemAvailable' /proc/meminfo;echo '###';" +
-                    "pidof $pkg"
-            )
+            val out = Shell.run(bigCmd)
             val parts = out.split("###").map { it.trim() }
-            fun part(i: Int) = parts.getOrElse(i) { "" }
 
             var cpu = -1
-            val nums = part(0).split(Regex("\\s+")).drop(1).mapNotNull { it.toLongOrNull() }
+            val nums = parts.getOrElse(0) { "" }.split(spaces).drop(1).mapNotNull { it.toLongOrNull() }
             if (nums.size >= 5) {
-                val total = nums.take(8).sum()
-                val idle = nums[3] +
+                val cpuTotal = nums.take(8).sum()
+                val cpuIdle = nums.subList(3, 5).sum()
+                if (prevTotal > 0L && cpuTotal > prevTotal) {
+                    val dTotal = cpuTotal - prevTotal
+                    val dIdle = cpuIdle - prevIdle
+                    cpu = (100L * (dTotal - dIdle) / dTotal).toInt()
+                }
+                prevTotal = cpuTotal
+                prevIdle = cpuIdle
+            }
+
+            var gpu = -1
+            val gpuA = digits.find(parts.getOrElse(1) { "" })?.value?.toIntOrNull()
+            if (gpuA != null) {
+                gpu = gpuA
+            } else {
+                val n = digits.findAll(parts.getOrElse(2) { "" }).mapNotNull { it.value.toLongOrNull() }.toList()
+                if (n.size >= 2 && n[1] > 0L) {
+                    gpu = (100L * n[0] / n[1]).toInt()
+                }
+            }
+            if (gpu > 100) {
+                gpu = 100
+            }
+
+            val focus = focusRe.find(parts.getOrElse(3) { "" })?.groupValues?.get(1)
+            val inGame = focus == pkg
+
+            var memTotal = 0L
+            var memAvail = 0L
+            for (line in parts.getOrElse(4) { "" }.lines()) {
+                val n = digits.find(line)?.value?.toLongOrNull()
+                if (n == null) {
+                    continue
+                }
+                if (line.startsWith("MemTotal")) {
+                    memTotal = n
+                } else if (line.startsWith("MemAvailable")) {
+                    memAvail = n
+                }
+            }
+            var ram = -1
+            if (memTotal > 0L) {
+                ram = (100L * (memTotal - memAvail) / memTotal).toInt()
+            }
+
+            val alive = parts.getOrElse(5) { "" }.isNotEmpty()
+            if (alive) {
+                seen = true
+                miss = 0
+            } else {
+                miss++
+            }
+            if ((seen && miss >= 3) || (!seen && ticks > 25)) {
+                ui.post { stopSelf() }
+                break
+            }
+
+            var fps = -1
+            if (inGame) {
+                if (layer == null || ticks % 15 == 0) {
+                    layer = findLayer(pkg) ?: layer
+                }
+                val l = layer
+                if (l != null) {
+                    val lat = Shell.run("dumpsys SurfaceFlinger --latency '$l'")
+                    val times = ArrayList<Long>()
+                    for (row in lat.lines().drop(1)) {
+                        val c = row.trim().split(spaces)
+                        if (c.size >= 3) {
+                            val t = c[1].toLongOrNull()
+                            if (t != null && t > 0L && t < Long.MAX_VALUE / 2) {
+                                times.add(t)
+                            }
+                        }
+                    }
+                    if (times.isNotEmpty()) {
+                        val mx = times.maxOrNull() ?: 0L
+                        if (mx == lastMaxT) {
+                            fps = 0
+                        } else {
+                            val from = mx - 1_000_000_000L
+                            fps = times.count { it > from }
+                        }
+                        lastMaxT = mx
+                    }
+                }
+            }
+
+            val vis = if (inGame) View.VISIBLE else View.INVISIBLE
+            val shownFps = fps
+            val shownCpu = cpu
+            val shownGpu = gpu
+            val shownRam = ram
+            ui.post {
+                if (gen == my) {
+                    root?.visibility = vis
+                    values[0].text = fmt(shownFps)
+                    values[1].text = fmt(shownCpu)
+                    values[2].text = fmt(shownGpu)
+                    values[3].text = fmt(shownRam)
+                }
+            }
+
+            val spent = SystemClock.elapsedRealtime() - t0
+            val wait = 1000L - spent
+            try {
+                Thread.sleep(if (wait > 150L) wait else 150L)
+            } catch (e: InterruptedException) {
+                break
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        gen++
+        val r = root
+        if (r != null) {
+            try {
+                wm.removeView(r)
+            } catch (e: Exception) {
+            }
+        }
+        root = null
+        super.onDestroy()
+    }
+}
