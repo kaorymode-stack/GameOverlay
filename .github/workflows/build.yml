@@ -14,9 +14,11 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: 8.7
+      - name: Write gradle.properties
+        run: |
+          printf 'org.gradle.jvmargs=-Xmx2g\nandroid.useAndroidX=true\nandroid.nonTransitiveRClass=true\n' > gradle.properties
       - run: gradle assembleDebug --no-daemon
       - uses: actions/upload-artifact@v4
         with:
           name: GameOverlay-apk
           path: app/build/outputs/apk/debug/app-debug.apk
-
