@@ -13,7 +13,7 @@
     </queries>
 
     <application
-        android:label="GameOverlay"
+        android:label="GameOverlay by @spamblock7"
         android:icon="@android:drawable/ic_menu_compass"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
