@@ -154,25 +154,50 @@ class OverlayService : Service() {
         return v.coerceAtMost(999).toString()
     }
 
-    private fun findLayer(pkg: String): String? {
+    private fun candidateLayers(pkg: String): List<String> {
         val all = Shell.run("dumpsys SurfaceFlinger --list").lines().map { it.trim() }
         val lines = all.filter { it.contains(pkg) && !it.startsWith("Background") }
-        val blast = lines.firstOrNull { it.startsWith("SurfaceView") && it.contains("BLAST") }
-        if (blast != null) {
-            return blast
+        val blast = lines.filter { it.startsWith("SurfaceView") && it.contains("BLAST") }
+        val sv = lines.filter { it.startsWith("SurfaceView") && !it.contains("BLAST") }
+        val other = lines.filter { !it.startsWith("SurfaceView") }
+        return (blast + sv + other).distinct()
+    }
+
+    // Возвращает FPS слоя или -1, если данных нет. Работает и на 60, и на 90, и на 120 Гц.
+    private fun measureFps(layer: String, spaces: Regex): Int {
+        val lat = Shell.run("dumpsys SurfaceFlinger --latency '$layer'")
+        val times = ArrayList<Long>()
+        val maxOk = Long.MAX_VALUE / 2
+        for (row in lat.lines().drop(1)) {
+            val c = row.trim().split(spaces)
+            if (c.size < 3) {
+                continue
+            }
+            var t = c[1].toLongOrNull()
+            if (t == null || t <= 0L || t >= maxOk) {
+                t = c[2].toLongOrNull()
+            }
+            if (t != null && t > 0L && t < maxOk) {
+                times.add(t)
+            }
         }
-        val sv = lines.firstOrNull { it.startsWith("SurfaceView") }
-        if (sv != null) {
-            return sv
+        if (times.isEmpty()) {
+            return -1
         }
-        return lines.firstOrNull()
+        val mx = times.maxOrNull() ?: return -1
+        val now = System.nanoTime()
+        if (now - mx > 1_500_000_000L) {
+            return 0
+        }
+        val from = mx - 1_000_000_000L
+        return times.distinct().count { it > from }
     }
 
     private fun loop(pkg: String, my: Int) {
         var prevTotal = 0L
         var prevIdle = 0L
         var layer: String? = null
-        var lastMaxT = 0L
+        var zeroStreak = 0
         var seen = false
         var miss = 0
         var ticks = 0
@@ -260,33 +285,26 @@ class OverlayService : Service() {
 
             var fps = -1
             if (inGame) {
-                if (layer == null || ticks % 15 == 0) {
-                    layer = findLayer(pkg) ?: layer
-                }
-                val l = layer
-                if (l != null) {
-                    val lat = Shell.run("dumpsys SurfaceFlinger --latency '$l'")
-                    val times = ArrayList<Long>()
-                    for (row in lat.lines().drop(1)) {
-                        val c = row.trim().split(spaces)
-                        if (c.size >= 3) {
-                            val t = c[1].toLongOrNull()
-                            if (t != null && t > 0L && t < Long.MAX_VALUE / 2) {
-                                times.add(t)
-                            }
+                val cur = layer
+                val needPick = cur == null || ticks % 15 == 0 || zeroStreak >= 2
+                if (needPick) {
+                    var bestL: String? = null
+                    var bestF = -1
+                    for (cand in candidateLayers(pkg).take(4)) {
+                        val f = measureFps(cand, spaces)
+                        if (f > bestF) {
+                            bestF = f
+                            bestL = cand
                         }
                     }
-                    if (times.isNotEmpty()) {
-                        val mx = times.maxOrNull() ?: 0L
-                        if (mx == lastMaxT) {
-                            fps = 0
-                        } else {
-                            val from = mx - 1_000_000_000L
-                            fps = times.count { it > from }
-                        }
-                        lastMaxT = mx
+                    if (bestL != null) {
+                        layer = bestL
+                        fps = bestF
                     }
+                } else if (cur != null) {
+                    fps = measureFps(cur, spaces)
                 }
+                zeroStreak = if (fps <= 0) zeroStreak + 1 else 0
             }
 
             val vis = if (inGame) View.VISIBLE else View.INVISIBLE
