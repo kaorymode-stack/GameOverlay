@@ -21,62 +21,66 @@ import android.widget.TextView
 import android.widget.Toast
 import rikka.shizuku.Shizuku
 
+class AppItem(val label: String, val pkg: String, val icon: Drawable)
+
 class MainActivity : Activity() {
 
-    private class App(val label: String, val pkg: String, val icon: Drawable)
-
     private lateinit var status: TextView
-    private val apps = ArrayList<App>()
+    private val apps = ArrayList<AppItem>()
 
     private val permListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         runOnUiThread { refreshStatus() }
     }
 
+    private fun dpToPx(v: Int): Int {
+        return (v * resources.displayMetrics.density).toInt()
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val d = resources.displayMetrics.density
-        fun dp(v: Int) = (v * d).toInt()
 
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
-        }
-
-        val header = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(16), dp(16), dp(8))
-        }
-        status = TextView(this).apply { textSize = 15f }
-        val b1 = Button(this).apply {
-            text = "Разрешить оверлей"
-            setOnClickListener {
-                startActivity(
-                    Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName"))
-                )
+        if (Build.VERSION.SDK_INT >= 33) {
+            val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+            if (granted != PackageManager.PERMISSION_GRANTED) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
             }
         }
-        val b2 = Button(this).apply {
-            text = "Разрешить Shizuku"
-            setOnClickListener {
-                try {
-                    if (!Shizuku.pingBinder()) {
-                        toast("Сначала запустите Shizuku")
-                    } else if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
-                        Shizuku.requestPermission(1)
-                    } else {
-                        refreshStatus()
-                    }
-                } catch (e: Throwable) {
-                    toast("Сначала запустите Shizuku")
+
+        val header = LinearLayout(this)
+        header.orientation = LinearLayout.VERTICAL
+        header.setPadding(dpToPx(16), dpToPx(16), dpToPx(16), dpToPx(8))
+
+        status = TextView(this)
+        status.textSize = 15f
+
+        val b1 = Button(this)
+        b1.text = "Allow overlay"
+        b1.setOnClickListener {
+            val i = Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:" + packageName))
+            startActivity(i)
+        }
+
+        val b2 = Button(this)
+        b2.text = "Allow Shizuku"
+        b2.setOnClickListener {
+            try {
+                if (!Shizuku.pingBinder()) {
+                    toast("Start Shizuku first")
+                } else if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) {
+                    Shizuku.requestPermission(1)
+                } else {
+                    refreshStatus()
                 }
+            } catch (e: Throwable) {
+                toast("Start Shizuku first")
             }
         }
-        val title = TextView(this).apply {
-            text = "Запустить с оверлеем:"
-            textSize = 18f
-            setPadding(0, dp(12), 0, 0)
-        }
+
+        val title = TextView(this)
+        title.text = "Launch with overlay:"
+        title.textSize = 18f
+        title.setPadding(0, dpToPx(12), 0, 0)
+
         header.addView(status)
         header.addView(b1)
         header.addView(b2)
@@ -86,76 +90,111 @@ class MainActivity : Activity() {
 
         val list = ListView(this)
         list.addHeaderView(header, null, false)
-        list.adapter = object : BaseAdapter() {
-            override fun getCount() = apps.size
-            override fun getItem(position: Int) = apps[position]
-            override fun getItemId(position: Int) = position.toLong()
-            override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
-                val row = (convertView as? LinearLayout) ?: LinearLayout(this@MainActivity).apply {
-                    orientation = LinearLayout.HORIZONTAL
-                    gravity = Gravity.CENTER_VERTICAL
-                    setPadding(dp(16), dp(8), dp(16), dp(8))
-                    addView(ImageView(context).apply {
-                        layoutParams = LinearLayout.LayoutParams(dp(40), dp(40))
-                    })
-                    addView(TextView(context).apply {
-                        textSize = 16f
-                        setPadding(dp(12), 0, 0, 0)
-                    })
-                }
-                val a = apps[position]
-                (row.getChildAt(0) as ImageView).setImageDrawable(a.icon)
-                (row.getChildAt(1) as TextView).text = a.label
-                return row
-            }
-        }
+        list.adapter = AppAdapter()
         list.setOnItemClickListener { _, _, pos, _ ->
-            val i = pos - 1
-            if (i in apps.indices) launch(apps[i].pkg)
+            val idx = pos - 1
+            if (idx >= 0 && idx < apps.size) {
+                launchGame(apps[idx].pkg)
+            }
         }
         setContentView(list)
 
         Shizuku.addRequestPermissionResultListener(permListener)
     }
 
-    private fun loadApps() {
-        val i = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
-        packageManager.queryIntentActivities(i, 0)
-            .filter { it.activityInfo.packageName != packageName }
-            .map {
-                App(
-                    it.loadLabel(packageManager).toString(),
-                    it.activityInfo.packageName,
-                    it.loadIcon(packageManager)
-                )
+    private inner class AppAdapter : BaseAdapter() {
+        override fun getCount(): Int = apps.size
+
+        override fun getItem(position: Int): Any = apps[position]
+
+        override fun getItemId(position: Int): Long = position.toLong()
+
+        override fun getView(position: Int, convertView: View?, parent: ViewGroup?): View {
+            val row: LinearLayout
+            if (convertView is LinearLayout) {
+                row = convertView
+            } else {
+                row = LinearLayout(this@MainActivity)
+                row.orientation = LinearLayout.HORIZONTAL
+                row.gravity = Gravity.CENTER_VERTICAL
+                row.setPadding(dpToPx(16), dpToPx(8), dpToPx(16), dpToPx(8))
+
+                val iv = ImageView(this@MainActivity)
+                iv.layoutParams = LinearLayout.LayoutParams(dpToPx(40), dpToPx(40))
+                row.addView(iv)
+
+                val tv = TextView(this@MainActivity)
+                tv.textSize = 16f
+                tv.setPadding(dpToPx(12), 0, 0, 0)
+                row.addView(tv)
             }
-            .distinctBy { it.pkg }
-            .sortedWith(compareBy({ !it.pkg.contains("mojang") }, { it.label.lowercase() }))
-            .forEach { apps.add(it) }
+            val item = apps[position]
+            (row.getChildAt(0) as ImageView).setImageDrawable(item.icon)
+            (row.getChildAt(1) as TextView).text = item.label
+            return row
+        }
     }
 
-    private fun launch(pkg: String) {
+    private fun loadApps() {
+        val i = Intent(Intent.ACTION_MAIN)
+        i.addCategory(Intent.CATEGORY_LAUNCHER)
+        val found = packageManager.queryIntentActivities(i, 0)
+        val seen = HashSet<String>()
+        val result = ArrayList<AppItem>()
+        for (ri in found) {
+            val p = ri.activityInfo.packageName
+            if (p == packageName) {
+                continue
+            }
+            if (!seen.add(p)) {
+                continue
+            }
+            result.add(AppItem(ri.loadLabel(packageManager).toString(), p, ri.loadIcon(packageManager)))
+        }
+        result.sortWith(Comparator { a, b ->
+            val am = a.pkg.contains("mojang")
+            val bm = b.pkg.contains("mojang")
+            if (am && !bm) {
+                -1
+            } else if (!am && bm) {
+                1
+            } else {
+                a.label.lowercase().compareTo(b.label.lowercase())
+            }
+        })
+        apps.addAll(result)
+    }
+
+    private fun launchGame(pkg: String) {
         if (!Settings.canDrawOverlays(this)) {
-            toast("Сначала разрешите оверлей")
+            toast("Allow overlay first")
             return
         }
         if (!Shell.available()) {
-            toast("Запустите Shizuku и разрешите доступ")
+            toast("Start Shizuku and allow access")
             return
         }
-        val launchIntent = packageManager.getLaunchIntentForPackage(pkg) ?: return
-        startForegroundService(Intent(this, OverlayService::class.java).putExtra("pkg", pkg))
+        val launchIntent = packageManager.getLaunchIntentForPackage(pkg)
+        if (launchIntent == null) {
+            return
+        }
+        val svc = Intent(this, OverlayService::class.java)
+        svc.putExtra("pkg", pkg)
+        startForegroundService(svc)
         startActivity(launchIntent)
     }
 
     private fun refreshStatus() {
         val ov = Settings.canDrawOverlays(this)
         val sh = Shell.available()
-        status.text = "Оверлей: " + (if (ov) "разрешён ✓" else "не разрешён ✗") +
-            "\nShizuku: " + (if (sh) "работает ✓" else "не запущен или нет доступа ✗")
+        val line1 = "Overlay: " + (if (ov) "OK" else "not allowed")
+        val line2 = "Shizuku: " + (if (sh) "OK" else "not running or no access")
+        status.text = line1 + "\n" + line2
     }
 
-    private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    private fun toast(s: String) {
+        Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
+    }
 
     override fun onResume() {
         super.onResume()
