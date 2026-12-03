@@ -67,6 +67,7 @@ class OverlayService : Service() {
         bg.orientation = GradientDrawable.Orientation.TOP_BOTTOM
         bg.colors = intArrayOf(0xCC050505.toInt(), 0xCC3B3B3B.toInt())
         bg.cornerRadius = dpToPx(18).toFloat()
+        bg.setStroke(dpToPx(2), 0xFF1547FC.toInt())
 
         val box = LinearLayout(this)
         box.orientation = LinearLayout.HORIZONTAL
